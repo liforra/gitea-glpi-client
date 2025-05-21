@@ -160,3 +160,10 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+
+
+
+
+# Specific to this Repo. Like the config that might Contain API Tokens
+
+config.toml
