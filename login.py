@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import traceback
+import tomlkit  # For config file handling
 
 # Configure logging to console
 logging.basicConfig(
@@ -23,6 +24,17 @@ class GLPIClientApp(tk.Tk):
     def __init__(self):
         super().__init__()
         
+        # Get the directory where the script/executable is located
+        if getattr(sys, 'frozen', False):
+            # Running as compiled executable (PyInstaller or Nuitka)
+            app_dir = os.path.dirname(sys.executable)
+        else:
+            # Running as a script
+            app_dir = os.path.dirname(os.path.abspath(__file__))
+        
+        # Config file path - using config.toml in the app directory
+        self.config_file = os.path.join(app_dir, "config.toml")
+        
         # Window setup
         self.title("GLPI Client")
         self.geometry("950x680")
@@ -37,8 +49,12 @@ class GLPIClientApp(tk.Tk):
         # Apply additional styling
         self.configure_styles()
         
-        # Session token
+        # Session token and saved credentials
         self.session_token = None
+        self.saved_username = None
+        
+        # Load config if it exists
+        self.load_config()
         
         # Register window close event
         self.protocol("WM_DELETE_WINDOW", self._handle_closing)
@@ -59,7 +75,149 @@ class GLPIClientApp(tk.Tk):
         # Set up initial state
         self.notebook.select(0)  # Start on login tab
         self.notebook.tab(1, state="disabled")  # Disable search tab initially
+        
+        # If we have a saved token, try to use it
+        if self.session_token:
+            self.verify_saved_token()
     
+    def load_config(self):
+        """Load configuration from TOML file"""
+        try:
+            if os.path.exists(self.config_file):
+                with open(self.config_file, "r") as f:
+                    config = tomlkit.parse(f.read())
+                
+                # Load auth info if available
+                if "auth" in config:
+                    self.saved_username = config["auth"].get("username")
+                    self.session_token = config["auth"].get("session_token")
+                    logger.info(f"Loaded saved credentials for user: {self.saved_username}")
+                else:
+                    logger.info("No saved credentials found in config")
+                
+                # Load settings if available
+                if "settings" in config:
+                    # We'll use this value later to set the checkbox
+                    self.saved_verify_ssl = config["settings"].get("verify_ssl", True)
+                    logger.info(f"Loaded SSL verification setting: {self.saved_verify_ssl}")
+                else:
+                    self.saved_verify_ssl = True
+                    logger.info("No saved settings found, using defaults")
+            else:
+                logger.info("No config file found")
+                self.saved_verify_ssl = True
+        except Exception as e:
+            logger.error(f"Error loading config: {e}")
+            self.session_token = None
+            self.saved_username = None
+            self.saved_verify_ssl = True
+    
+    def save_config(self):
+        """Save configuration to TOML file"""
+        try:
+            # Create config structure if it doesn't exist
+            if os.path.exists(self.config_file):
+                with open(self.config_file, "r") as f:
+                    config = tomlkit.parse(f.read())
+            else:
+                config = tomlkit.document()
+                config["auth"] = tomlkit.table()
+                config["settings"] = tomlkit.table()
+            
+            # Update auth info
+            if "auth" not in config:
+                config["auth"] = tomlkit.table()
+                
+            config["auth"]["username"] = self.saved_username
+            config["auth"]["session_token"] = self.session_token
+            
+            # Update settings
+            if "settings" not in config:
+                config["settings"] = tomlkit.table()
+                
+            config["settings"]["verify_ssl"] = self.verify_ssl_var.get()
+            
+            # Write config file
+            with open(self.config_file, "w") as f:
+                f.write(tomlkit.dumps(config))
+                
+            logger.info(f"Saved credentials for user: {self.saved_username}")
+            logger.info(f"Saved SSL verification setting: {self.verify_ssl_var.get()}")
+        except Exception as e:
+            logger.error(f"Error saving config: {e}")
+    
+    def clear_saved_credentials(self):
+        """Clear saved credentials from config file"""
+        try:
+            if os.path.exists(self.config_file):
+                with open(self.config_file, "r") as f:
+                    config = tomlkit.parse(f.read())
+                
+                if "auth" in config:
+                    del config["auth"]
+                
+                # Don't delete settings, just auth
+                
+                with open(self.config_file, "w") as f:
+                    f.write(tomlkit.dumps(config))
+                
+                logger.info("Cleared saved credentials")
+        except Exception as e:
+            logger.error(f"Error clearing saved credentials: {e}")
+    
+    def verify_saved_token(self):
+        """Verify if the saved token is still valid"""
+        if not self.session_token:
+            return
+            
+        verify_ssl = self.verify_ssl_var.get()
+        
+        url = "https://ticket.akademie-awo.de/glpi/apirest.php/getFullSession"
+        headers = {
+            "App-Token": "PAubgf6tfBvmkcKwrtAU9djVxM05ZZW2YulnTt6e",
+            "Content-Type": "application/json",
+            "Session-Token": self.session_token,
+            "User-Agent": "LiforraClient/1.0 (GLPI API Client)"
+        }
+        
+        try:
+            logger.info("Verifying saved session token")
+            
+            response = requests.get(
+                url,
+                headers=headers,
+                verify=verify_ssl
+            )
+            
+            if response.status_code == 200:
+                logger.info("Saved session token is valid")
+                
+                # Populate username field if available
+                if self.saved_username:
+                    self.username_var.set(self.saved_username)
+                
+                # Update remember me checkbox
+                self.remember_var.set(True)
+                
+                # Update UI to reflect logged in state
+                self.token_var.set(self.session_token)
+                self.status_var.set("Login successful (using saved session)!")
+                self.status_label.configure(foreground=self.colors["success"])
+                
+                self.logout_button.configure(state="normal")
+                self.notebook.tab(1, state="normal")
+                self.notebook.select(1)
+            else:
+                logger.info("Saved session token is invalid or expired")
+                
+                # Clear invalid token
+                self.session_token = None
+                self.clear_saved_credentials()
+        except Exception as e:
+            logger.error(f"Error verifying saved token: {e}")
+            self.session_token = None
+            self.clear_saved_credentials()
+
     def apply_modern_theme(self):
         """Try to apply a modern theme, with fallbacks"""
         try:
@@ -191,8 +349,8 @@ class GLPIClientApp(tk.Tk):
         remember_check = ttk.Checkbutton(options_frame, text="Remember me", variable=self.remember_var)
         remember_check.pack(side="left", padx=(0, 20))
         
-        # Verify SSL
-        self.verify_ssl_var = tk.BooleanVar(value=True)
+        # Verify SSL - set from saved config if available
+        self.verify_ssl_var = tk.BooleanVar(value=self.saved_verify_ssl if hasattr(self, 'saved_verify_ssl') else True)
         ssl_check = ttk.Checkbutton(options_frame, text="Verify SSL", variable=self.verify_ssl_var)
         ssl_check.pack(side="left")
         
@@ -284,16 +442,15 @@ class GLPIClientApp(tk.Tk):
         results_frame = ttk.Frame(content)
         results_frame.pack(fill="both", expand=True)
         
-        # Create the treeview
+        # Create the treeview with ID column removed
         self.results_tree = ttk.Treeview(
             results_frame, 
-            columns=("id", "name", "serial", "status", "model", "os"),
+            columns=("name", "serial", "status", "model", "os"),
             show="headings", 
             height=12
         )
         
-        # Define column headings
-        self.results_tree.heading("id", text="ID", anchor="w")
+        # Define column headings (ID removed)
         self.results_tree.heading("name", text="Name", anchor="w")
         self.results_tree.heading("serial", text="Serial Number", anchor="w")
         self.results_tree.heading("status", text="Status", anchor="w")
@@ -301,8 +458,7 @@ class GLPIClientApp(tk.Tk):
         self.results_tree.heading("os", text="OS", anchor="w")
         
         # Define column widths and alignment
-        self.results_tree.column("id", width=70, anchor="w")
-        self.results_tree.column("name", width=150, anchor="w")
+        self.results_tree.column("name", width=180, anchor="w")
         self.results_tree.column("serial", width=130, anchor="w")
         self.results_tree.column("status", width=100, anchor="w")
         self.results_tree.column("model", width=150, anchor="w")
@@ -330,9 +486,11 @@ class GLPIClientApp(tk.Tk):
         username = self.username_var.get()
         password = self.password_var.get()
         verify_ssl = self.verify_ssl_var.get()
+        remember_me = self.remember_var.get()
         
         logger.info(f"Login attempt with username: {username}")
         logger.info(f"SSL verification: {'Enabled' if verify_ssl else 'Disabled'}")
+        logger.info(f"Remember me: {'Enabled' if remember_me else 'Disabled'}")
         
         self.status_var.set("") # Clear status
         self.token_var.set("")
@@ -361,6 +519,16 @@ class GLPIClientApp(tk.Tk):
             if response.status_code == 200:
                 session_data = response.json()
                 self.session_token = session_data.get('session_token', 'Unknown')
+                
+                # Save credentials if remember me is checked
+                if remember_me:
+                    self.saved_username = username
+                    self.save_config()
+                else:
+                    self.clear_saved_credentials()
+                
+                # Always save SSL setting regardless of remember me
+                self.save_config()
                 
                 self.token_var.set(self.session_token)
                 self.status_var.set("Login successful!")
@@ -401,7 +569,10 @@ class GLPIClientApp(tk.Tk):
             return
         
         verify_ssl = self.verify_ssl_var.get()
+        remember_me = self.remember_var.get()
+        
         logger.info(f"Logging out with session token: {self.session_token}")
+        logger.info(f"Remember me status: {'Enabled' if remember_me else 'Disabled'}")
         
         url = "https://ticket.akademie-awo.de/glpi/apirest.php/killSession"
         headers = {
@@ -426,8 +597,12 @@ class GLPIClientApp(tk.Tk):
             if response.status_code == 200:
                 self.status_var.set("Logged out successfully")
                 self.status_label.configure(foreground=self.colors["success"])
-                self.token_var.set("")
-                self.session_token = None
+                
+                # Only clear token in memory if we're not remembering
+                if not remember_me:
+                    self.token_var.set("")
+                    self.session_token = None
+                    self.clear_saved_credentials()
                 
                 self.notebook.tab(1, state="disabled")
                 self.notebook.select(0)
@@ -497,14 +672,14 @@ class GLPIClientApp(tk.Tk):
                 
                 if 'data' in result_data and len(result_data['data']) > 0:
                     for item in result_data['data']:
-                        computer_id = item.get('1', 'N/A')
+                        # Only need name (computer_id removed since it's the same)
                         name = item.get('1', 'N/A')
                         serial = item.get('5', 'N/A')
                         status = item.get('31', 'N/A')
-                        model = item.get('40', 'N/A') # Field 40 for Model
+                        model = item.get('40', 'N/A')
                         os = item.get('45', 'N/A')
                         
-                        self.results_tree.insert("", "end", values=(computer_id, name, serial, status, model, os))
+                        self.results_tree.insert("", "end", values=(name, serial, status, model, os))
                     
                     total_count = result_data.get('totalcount', len(result_data['data']))
                     current_count = len(result_data['data'])
@@ -517,7 +692,7 @@ class GLPIClientApp(tk.Tk):
                     logger.info(f"Found {current_count} results (Total: {total_count})")
                 else:
                     logger.info("No results found")
-                    self.results_tree.insert("", "end", values=("N/A", "No computers found", "N/A", "N/A", "N/A", "N/A"))
+                    self.results_tree.insert("", "end", values=("No computers found", "N/A", "N/A", "N/A", "N/A"))
                     messagebox.showinfo("Search Results", "No computers found matching the serial number.")
             else:
                 error_msg = f"Search failed. Status code: {response.status_code}"
@@ -542,10 +717,36 @@ class GLPIClientApp(tk.Tk):
         """Handle window closing event"""
         logger.info("Application shutting down")
         
-        if self.session_token:
-            logger.info("Logging out before exit")
+        # Always save SSL settings on exit
+        self.save_config()
+        
+        # Only log out on closing if remember me is not checked
+        remember_me = self.remember_var.get()
+        
+        if self.session_token and not remember_me:
+            logger.info("Logging out before exit (remember me not enabled)")
             try:
-                self.logout()
+                # Use direct API call instead of self.logout() to avoid UI updates
+                verify_ssl = self.verify_ssl_var.get()
+                url = "https://ticket.akademie-awo.de/glpi/apirest.php/killSession"
+                headers = {
+                    "App-Token": "PAubgf6tfBvmkcKwrtAU9djVxM05ZZW2YulnTt6e",
+                    "Content-Type": "application/json",
+                    "Session-Token": self.session_token,
+                    "User-Agent": "LiforraClient/1.0 (GLPI API Client)"
+                }
+                
+                response = requests.get(
+                    url, 
+                    headers=headers,
+                    verify=verify_ssl
+                )
+                
+                if response.status_code == 200:
+                    logger.info("Successfully logged out on exit")
+                    self.clear_saved_credentials()
+                else:
+                    logger.error(f"Logout failed on exit: Status code {response.status_code}")
             except Exception as e:
                 logger.error(f"Error during logout on exit: {str(e)}")
                 
@@ -604,11 +805,23 @@ class GLPIClientApp(tk.Tk):
                 
                 # Wait for the error window to be closed before proceeding
                 self.wait_window(error_window)
+        elif self.session_token and remember_me:
+            logger.info("Preserving session token (remember me enabled)")
         
         self.destroy()
 
 if __name__ == "__main__":
     try:
+        # Make sure tomlkit is installed
+        try:
+            import tomlkit
+        except ImportError:
+            import subprocess
+            import sys
+            logger.info("Installing required dependencies...")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "tomlkit"])
+            import tomlkit
+        
         logger.info("Application starting")
         app = GLPIClientApp()
         app.mainloop()
